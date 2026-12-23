@@ -37,6 +37,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private var glassesPresentation: GlassesHubPresentation? = null
     private var vitureDisplayId: Int = Display.INVALID_DISPLAY
+    private var isHubVisible = false
 
     private val rotationMatrix = FloatArray(9)
     private val orientationAngles = FloatArray(3)
@@ -60,6 +61,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var isDragging = false
 
     private lateinit var statusLabel: TextView
+    private lateinit var toggleHubBtn: Button
     private lateinit var dimOverlay: View
     private var isOledDimmed = false
 
@@ -98,7 +100,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             setTextColor(Color.parseColor("#9BA6C4"))
             textSize = 14f
             gravity = Gravity.CENTER
-            setPadding(0, 10, 0, 28)
+            setPadding(0, 10, 0, 24)
         }
 
         // Zona de Trackpad / Láser en el Fold7
@@ -112,7 +114,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
-            ).apply { bottomMargin = 28 }
+            ).apply { bottomMargin = 24 }
             layoutParams = lp
         }
 
@@ -147,7 +149,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     if (abs(event.x - touchDownX) > 18 || abs(event.y - touchDownY) > 18) {
                         isDragging = true
                     }
-                    if (isDragging && trackpad.width > 0 && trackpad.height > 0) {
+                    if (isDragging && isHubVisible && trackpad.width > 0 && trackpad.height > 0) {
                         cursorNormX = (cursorNormX + (dx / trackpad.width) * 1.15f).coerceIn(0f, 1f)
                         cursorNormY = (cursorNormY + (dy / trackpad.height) * 1.15f).coerceIn(0f, 1f)
                         glassesPresentation?.updateCursor(cursorNormX, cursorNormY)
@@ -157,7 +159,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!isDragging) {
+                    if (!isDragging && isHubVisible) {
                         val clicked = glassesPresentation?.triggerClick(cursorNormX, cursorNormY) ?: false
                         if (!clicked) {
                             statusLabel.text = "Apunta sobre una tarjeta y toca de nuevo"
@@ -186,7 +188,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         mediaRow.addView(createControlButton("VOL −") { adjustVolume(AudioManager.ADJUST_LOWER) })
         mediaRow.addView(createControlButton("VOL +") { adjustVolume(AudioManager.ADJUST_RAISE) })
 
-        // Fila inferior: Recentrar + Modo OLED oscuro
+        // Fila inferior: Mostrar/Ocultar Hub + Recentrar + Modo OLED
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -196,32 +198,49 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             )
         }
 
-        val recenterBtn = Button(this).apply {
-            text = "RECENTRAR LÁSER"
+        toggleHubBtn = Button(this).apply {
+            text = "MOSTRAR HUB"
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 12f
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F766E"))
+                cornerRadius = 32f
+                setStroke(2, Color.parseColor("#2DD4BF"))
+            }
+            layoutParams = LinearLayout.LayoutParams(0, 120, 1.1f).apply { rightMargin = 8 }
+            setOnClickListener { toggleHubVisibility() }
+        }
+
+        val recenterBtn = Button(this).apply {
+            text = "RECENTRAR"
+            setTextColor(Color.WHITE)
+            textSize = 12f
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#1D4ED8"))
                 cornerRadius = 32f
                 setStroke(2, Color.parseColor("#60A5FA"))
             }
-            layoutParams = LinearLayout.LayoutParams(0, 124, 1f).apply { rightMargin = 12 }
+            layoutParams = LinearLayout.LayoutParams(0, 120, 1f).apply {
+                leftMargin = 8
+                rightMargin = 8
+            }
             setOnClickListener { recenterPointer() }
         }
 
         val oledBtn = Button(this).apply {
-            text = "MODO OLED"
+            text = "OLED"
             setTextColor(Color.parseColor("#E2E8F0"))
-            textSize = 13f
+            textSize = 12f
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#1E293B"))
                 cornerRadius = 32f
                 setStroke(2, Color.parseColor("#475569"))
             }
-            layoutParams = LinearLayout.LayoutParams(0, 124, 1f).apply { leftMargin = 12 }
+            layoutParams = LinearLayout.LayoutParams(0, 120, 0.8f).apply { leftMargin = 8 }
             setOnClickListener { toggleOledMode() }
         }
 
+        actionRow.addView(toggleHubBtn)
         actionRow.addView(recenterBtn)
         actionRow.addView(oledBtn)
 
@@ -239,7 +258,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             )
         )
 
-        // Capa negra para ahorro OLED (mantiene el tacto para salir con doble toque)
+        // Capa negra para ahorro OLED (doble toque para volver)
         dimOverlay = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             visibility = View.GONE
@@ -263,7 +282,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     val now = System.currentTimeMillis()
                     if (now - lastTapTime < 350L) {
                         toggleOledMode()
-                    } else {
+                    } else if (isHubVisible) {
                         glassesPresentation?.triggerClick(cursorNormX, cursorNormY)
                     }
                     lastTapTime = now
@@ -304,6 +323,36 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private fun toggleHubVisibility() {
+        val presentation = glassesPresentation
+        if (presentation == null) {
+            checkForGlassesDisplay()
+            return
+        }
+        if (isHubVisible) {
+            hideHub()
+        } else {
+            showHub()
+        }
+    }
+
+    private fun showHub() {
+        glassesPresentation?.let {
+            it.show()
+            isHubVisible = true
+            toggleHubBtn.text = "OCULTAR HUB"
+            statusLabel.text = "Hub visible ✓ — Apunta y toca para abrir"
+        }
+    }
+
+    private fun hideHub() {
+        glassesPresentation?.let {
+            it.hide()
+            isHubVisible = false
+            toggleHubBtn.text = "MOSTRAR HUB"
+        }
+    }
+
     private fun toggleOledMode() {
         isOledDimmed = !isOledDimmed
         dimOverlay.visibility = if (isOledDimmed) View.VISIBLE else View.GONE
@@ -330,6 +379,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     glassesPresentation?.dismiss()
                     glassesPresentation = null
                     vitureDisplayId = Display.INVALID_DISPLAY
+                    isHubVisible = false
+                    toggleHubBtn.text = "MOSTRAR HUB"
                     statusLabel.text = "Lentes desconectados"
                 }
             }
@@ -346,8 +397,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             glassesPresentation = GlassesHubPresentation(this, externalDisplay) { label, packages ->
                 statusLabel.text = "Abriendo $label..."
                 launchAppSmart(label, packages)
-            }.also { it.show() }
-            statusLabel.text = "Lentes conectados ✓ (Display ID: $vitureDisplayId)"
+            }
+            showHub()
         }
     }
 
@@ -382,14 +433,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
 
-        // Intentar primero en la pantalla de los lentes
+        // Intentar primero en la pantalla de los lentes y ocultar el Hub para dejar ver la app
         if (vitureDisplayId != Display.INVALID_DISPLAY) {
             try {
                 val options = ActivityOptions.makeBasic()
                     .setLaunchDisplayId(vitureDisplayId)
                     .toBundle()
                 startActivity(launchIntent, options)
-                statusLabel.text = "$label abierta ($matchedPkg)"
+                hideHub()
+                statusLabel.text = "$label abierta — Toca MOSTRAR HUB para cambiar"
                 return
             } catch (e: Exception) {
                 statusLabel.text = "Respaldo: abriendo $label en pantalla principal..."
@@ -399,7 +451,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Respaldo: abrir directamente si el sistema restringe setLaunchDisplayId
         try {
             startActivity(launchIntent)
-            statusLabel.text = "$label abierta en pantalla principal"
+            hideHub()
+            statusLabel.text = "$label abierta ($matchedPkg)"
         } catch (e: Exception) {
             Toast.makeText(this, "Error al abrir $label: ${e.message}", Toast.LENGTH_LONG).show()
             statusLabel.text = "Error: ${e.message}"
@@ -433,7 +486,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isCalibrated = true
         }
 
-        if (!isDragging) {
+        if (!isDragging && isHubVisible) {
             val deltaYaw = normalizeAngle(currentYaw - baselineYaw)
             val deltaPitch = normalizeAngle(currentPitch - baselinePitch)
 
