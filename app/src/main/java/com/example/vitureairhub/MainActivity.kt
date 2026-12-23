@@ -5,12 +5,14 @@ import android.app.Presentation
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
@@ -40,11 +42,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var currentPitch = 0f
     private var isCalibrated = false
 
-    private val sensitivityX = 2.6f
-    private val sensitivityY = 3.2f
+    private val sensitivityX = 2.4f
+    private val sensitivityY = 3.0f
 
     private var cursorNormX = 0.5f
     private var cursorNormY = 0.5f
+
+    private lateinit var statusLabel: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,33 +57,57 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
 
+        val phoneBg = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.parseColor("#080B14"), Color.parseColor("#0D1326"))
+        )
+
         val phoneLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#0D0D12"))
-            setPadding(48, 48, 48, 48)
+            background = phoneBg
+            setPadding(56, 56, 56, 56)
         }
 
-        val statusText = TextView(this).apply {
-            text = "VITURE Air Hub\n\nTap anywhere to CLICK\nPoint your Fold7 to move the cursor"
-            setTextColor(Color.parseColor("#B0B0C0"))
-            textSize = 18f
+        val title = TextView(this).apply {
+            text = "VITURE Air Hub"
+            setTextColor(Color.WHITE)
+            textSize = 26f
             gravity = Gravity.CENTER
+            paint.isFakeBoldText = true
+        }
+
+        statusLabel = TextView(this).apply {
+            text = "Apunta con tu Fold7 para mover el láser.\nToca la pantalla en cualquier parte para abrir."
+            setTextColor(Color.parseColor("#9BA6C4"))
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setPadding(0, 24, 0, 64)
         }
 
         val recenterBtn = Button(this).apply {
-            text = "RECENTER POINTER"
-            setPadding(48, 32, 48, 32)
+            text = "RECENTRAR LÁSER"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setPadding(64, 36, 64, 36)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1D4ED8"))
+                cornerRadius = 50f
+                setStroke(2, Color.parseColor("#60A5FA"))
+            }
             setOnClickListener { recenterPointer() }
         }
 
-        phoneLayout.addView(statusText)
-        phoneLayout.addView(View(this).apply { minimumHeight = 80 })
+        phoneLayout.addView(title)
+        phoneLayout.addView(statusLabel)
         phoneLayout.addView(recenterBtn)
 
         phoneLayout.setOnTouchListener { _, event ->
             if (event.action == MotionEvent.ACTION_UP) {
-                glassesPresentation?.triggerClick(cursorNormX, cursorNormY)
+                val clicked = glassesPresentation?.triggerClick(cursorNormX, cursorNormY) ?: false
+                if (!clicked) {
+                    statusLabel.text = "Apunta sobre una tarjeta e intenta de nuevo"
+                }
                 true
             } else {
                 true
@@ -99,6 +127,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     glassesPresentation?.dismiss()
                     glassesPresentation = null
                     vitureDisplayId = Display.INVALID_DISPLAY
+                    statusLabel.text = "Lentes desconectados"
                 }
             }
             override fun onDisplayChanged(displayId: Int) {}
@@ -111,9 +140,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         if (externalDisplay != null && glassesPresentation == null) {
             vitureDisplayId = externalDisplay.displayId
-            glassesPresentation = GlassesHubPresentation(this, externalDisplay) { packageName ->
+            glassesPresentation = GlassesHubPresentation(this, externalDisplay) { label, packageName ->
+                statusLabel.text = "Abriendo $label..."
                 launchAppOnGlasses(packageName)
             }.also { it.show() }
+            statusLabel.text = "Lentes conectados ✓\nApunta con tu Fold7 y toca para abrir."
         }
     }
 
@@ -121,24 +152,30 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         baselineYaw = currentYaw
         baselinePitch = currentPitch
         isCalibrated = true
-        Toast.makeText(this, "Pointer centered", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Láser centrado", Toast.LENGTH_SHORT).show()
     }
 
     private fun launchAppOnGlasses(packageName: String) {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         if (launchIntent == null) {
-            Toast.makeText(this, "App not installed: $packageName", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No instalada: $packageName", Toast.LENGTH_SHORT).show()
+            statusLabel.text = "No se encontró la app instalada ($packageName)"
             return
         }
 
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-        if (vitureDisplayId != Display.INVALID_DISPLAY) {
-            val options = ActivityOptions.makeBasic()
-                .setLaunchDisplayId(vitureDisplayId)
-                .toBundle()
-            startActivity(launchIntent, options)
-        } else {
+        try {
+            if (vitureDisplayId != Display.INVALID_DISPLAY) {
+                val options = ActivityOptions.makeBasic()
+                    .setLaunchDisplayId(vitureDisplayId)
+                    .toBundle()
+                startActivity(launchIntent, options)
+            } else {
+                startActivity(launchIntent)
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Abriendo en pantalla principal...", Toast.LENGTH_SHORT).show()
             startActivity(launchIntent)
         }
     }
@@ -173,7 +210,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val deltaYaw = normalizeAngle(currentYaw - baselineYaw)
         val deltaPitch = normalizeAngle(currentPitch - baselinePitch)
 
-        cursorNormX = (0.5f + (-deltaYaw * sensitivityX)).coerceIn(0f, 1f)
+        // Dirección derecha-izquierda corregida (sin signo negativo)
+        cursorNormX = (0.5f + (deltaYaw * sensitivityX)).coerceIn(0f, 1f)
         cursorNormY = (0.5f + (deltaPitch * sensitivityY)).coerceIn(0f, 1f)
 
         glassesPresentation?.updateCursor(cursorNormX, cursorNormY)
@@ -192,18 +230,61 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 class GlassesHubPresentation(
     context: Context,
     display: Display,
-    private val onAppSelected: (String) -> Unit
+    private val onAppSelected: (String, String) -> Unit
 ) : Presentation(context, display) {
 
     private lateinit var rootFrame: FrameLayout
-    private lateinit var cursorView: View
-    private val appButtons = mutableListOf<Pair<View, String>>()
+    private lateinit var cursorHalo: View
+    private lateinit var cursorDot: View
+
+    private data class AppCard(
+        val view: LinearLayout,
+        val label: String,
+        val pkg: String,
+        val accentColor: Int,
+        val normalBg: GradientDrawable,
+        val hoverBg: GradientDrawable
+    )
+
+    private val appCards = mutableListOf<AppCard>()
+    private var hoveredCard: AppCard? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val spaceBg = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(
+                Color.parseColor("#04060D"),
+                Color.parseColor("#0B1021"),
+                Color.parseColor("#080614")
+            )
+        )
+
         rootFrame = FrameLayout(context).apply {
-            setBackgroundColor(Color.parseColor("#08080C"))
+            background = spaceBg
+        }
+
+        val contentContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+
+        val header = TextView(context).apply {
+            text = "SPACE HUB"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
+            letterSpacing = 0.25f
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 12)
+        }
+
+        val subheader = TextView(context).apply {
+            text = "Apunta con tu Fold7 y toca para reproducir"
+            setTextColor(Color.parseColor("#64748B"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 64)
         }
 
         val row = LinearLayout(context).apply {
@@ -212,71 +293,147 @@ class GlassesHubPresentation(
         }
 
         val apps = listOf(
-            "Netflix" to "com.netflix.mediaclient",
-            "Disney+" to "com.disney.disneyplus",
-            "Apple TV" to "com.apple.atve.androidtv.appletv",
-            "Chrome" to "com.android.chrome"
+            Triple("Netflix", "com.netflix.mediaclient", "#E50914"),
+            Triple("Disney+", "com.disney.disneyplus", "#113CCF"),
+            Triple("Apple TV", "com.apple.atve.androidtv.appletv", "#94A3B8"),
+            Triple("Chrome", "com.android.chrome", "#34D399")
         )
 
-        apps.forEach { (label, pkg) ->
-            val card = Button(context).apply {
-                text = label
-                textSize = 22f
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.parseColor("#1E1E2E"))
-                setPadding(64, 96, 64, 96)
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(32, 32, 32, 32) }
-                layoutParams = lp
+        apps.forEach { (label, pkg, hexAccent) ->
+            val accent = Color.parseColor(hexAccent)
+            val normalBg = GradientDrawable().apply {
+                setColor(Color.parseColor("#CC141B2D"))
+                cornerRadius = 38f
+                setStroke(2, Color.parseColor("#33FFFFFF"))
             }
-            appButtons.add(card to pkg)
+            val hoverBg = GradientDrawable().apply {
+                setColor(Color.parseColor("#EE1E293B"))
+                cornerRadius = 38f
+                setStroke(5, accent)
+            }
+
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = normalBg
+                val lp = LinearLayout.LayoutParams(280, 320).apply {
+                    setMargins(28, 28, 28, 28)
+                }
+                layoutParams = lp
+                setPadding(24, 24, 24, 24)
+            }
+
+            val dot = View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(accent)
+                }
+                layoutParams = LinearLayout.LayoutParams(28, 28).apply {
+                    bottomMargin = 28
+                }
+            }
+
+            val nameView = TextView(context).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+                gravity = Gravity.CENTER
+                paint.isFakeBoldText = true
+            }
+
+            card.addView(dot)
+            card.addView(nameView)
+
+            appCards.add(AppCard(card, label, pkg, accent, normalBg, hoverBg))
             row.addView(card)
         }
 
+        contentContainer.addView(header)
+        contentContainer.addView(subheader)
+        contentContainer.addView(row)
+
         rootFrame.addView(
-            row,
+            contentContainer,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
 
-        cursorView = View(context).apply {
-            setBackgroundColor(Color.parseColor("#FF3B5C"))
+        // Halo del láser (efecto glow circular)
+        cursorHalo = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#4438BDF8"))
+                setStroke(3, Color.parseColor("#AA38BDF8"))
+            }
             elevation = 20f
         }
-        rootFrame.addView(cursorView, FrameLayout.LayoutParams(36, 36))
+        rootFrame.addView(cursorHalo, FrameLayout.LayoutParams(56, 56))
+
+        // Núcleo brillante del láser
+        cursorDot = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+            }
+            elevation = 22f
+        }
+        rootFrame.addView(cursorDot, FrameLayout.LayoutParams(16, 16))
 
         setContentView(rootFrame)
     }
 
     fun updateCursor(normX: Float, normY: Float) {
-        if (!::rootFrame.isInitialized) return
-        val x = (normX * rootFrame.width) - 18f
-        val y = (normY * rootFrame.height) - 18f
-        cursorView.x = x
-        cursorView.y = y
+        if (!::rootFrame.isInitialized || rootFrame.width == 0 || rootFrame.height == 0) return
+        val px = normX * rootFrame.width
+        val py = normY * rootFrame.height
+
+        cursorHalo.x = px - 28f
+        cursorHalo.y = py - 28f
+        cursorDot.x = px - 8f
+        cursorDot.y = py - 8f
+
+        val found = findCardAt(px.roundToInt(), py.roundToInt())
+        if (found != hoveredCard) {
+            hoveredCard?.let {
+                it.view.background = it.normalBg
+                it.view.animate().scaleX(1.0f).scaleY(1.0f).setDuration(120).start()
+            }
+            hoveredCard = found
+            hoveredCard?.let {
+                it.view.background = it.hoverBg
+                it.view.animate().scaleX(1.08f).scaleY(1.08f).setDuration(120).start()
+            }
+        }
     }
 
-    fun triggerClick(normX: Float, normY: Float) {
-        if (!::rootFrame.isInitialized) return
+    private fun findCardAt(tapX: Int, tapY: Int): AppCard? {
+        val location = IntArray(2)
+        for (card in appCards) {
+            card.view.getLocationInWindow(location)
+            val left = location[0]
+            val top = location[1]
+            val right = left + card.view.width
+            val bottom = top + card.view.height
+
+            if (tapX in left..right && tapY in top..bottom) {
+                return card
+            }
+        }
+        return null
+    }
+
+    fun triggerClick(normX: Float, normY: Float): Boolean {
+        if (!::rootFrame.isInitialized || rootFrame.width == 0) return false
         val tapX = (normX * rootFrame.width).roundToInt()
         val tapY = (normY * rootFrame.height).roundToInt()
 
-        val location = IntArray(2)
-        for ((view, pkg) in appButtons) {
-            view.getLocationOnScreen(location)
-            val left = location[0]
-            val top = location[1]
-            val right = left + view.width
-            val bottom = top + view.height
-
-            if (tapX in left..right && tapY in top..bottom) {
-                onAppSelected(pkg)
-                break
-            }
+        val card = findCardAt(tapX, tapY)
+        if (card != null) {
+            onAppSelected(card.label, card.pkg)
+            return true
         }
+        return false
     }
 }
