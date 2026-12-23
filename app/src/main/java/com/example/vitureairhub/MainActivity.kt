@@ -11,10 +11,12 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
+import android.media.AudioManager
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
@@ -23,12 +25,14 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private lateinit var displayManager: DisplayManager
     private lateinit var sensorManager: SensorManager
+    private lateinit var audioManager: AudioManager
     private var rotationSensor: Sensor? = null
 
     private var glassesPresentation: GlassesHubPresentation? = null
@@ -48,75 +52,274 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var cursorNormX = 0.5f
     private var cursorNormY = 0.5f
 
+    // Trackpad táctil híbrido
+    private var touchDownX = 0f
+    private var touchDownY = 0f
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
+    private var isDragging = false
+
     private lateinit var statusLabel: TextView
+    private lateinit var dimOverlay: View
+    private var isOledDimmed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+
+        val rootPhone = FrameLayout(this)
 
         val phoneBg = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.parseColor("#080B14"), Color.parseColor("#0D1326"))
+            intArrayOf(Color.parseColor("#06080F"), Color.parseColor("#0E1529"))
         )
 
-        val phoneLayout = LinearLayout(this).apply {
+        val mainColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_HORIZONTAL
             background = phoneBg
-            setPadding(56, 56, 56, 56)
+            setPadding(40, 48, 40, 40)
         }
 
         val title = TextView(this).apply {
             text = "VITURE Air Hub"
             setTextColor(Color.WHITE)
-            textSize = 26f
+            textSize = 24f
             gravity = Gravity.CENTER
             paint.isFakeBoldText = true
         }
 
         statusLabel = TextView(this).apply {
-            text = "Apunta con tu Fold7 para mover el láser.\nToca la pantalla en cualquier parte para abrir."
+            text = "Buscando lentes VITURE..."
             setTextColor(Color.parseColor("#9BA6C4"))
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(0, 10, 0, 28)
+        }
+
+        // Zona de Trackpad / Láser en el Fold7
+        val trackpad = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#141C33"))
+                cornerRadius = 36f
+                setStroke(2, Color.parseColor("#3360A5FA"))
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            ).apply { bottomMargin = 28 }
+            layoutParams = lp
+        }
+
+        val trackpadHint = TextView(this).apply {
+            text = "TRACKPAD + LÁSER\n\nApunta con el Fold7 o desliza el dedo.\nToca aquí para abrir la app."
+            setTextColor(Color.parseColor("#64748B"))
             textSize = 15f
             gravity = Gravity.CENTER
-            setPadding(0, 24, 0, 64)
+        }
+        trackpad.addView(
+            trackpadHint,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        )
+
+        trackpad.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchDownX = event.x
+                    touchDownY = event.y
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                    isDragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - lastTouchX
+                    val dy = event.y - lastTouchY
+                    if (abs(event.x - touchDownX) > 18 || abs(event.y - touchDownY) > 18) {
+                        isDragging = true
+                    }
+                    if (isDragging && trackpad.width > 0 && trackpad.height > 0) {
+                        cursorNormX = (cursorNormX + (dx / trackpad.width) * 1.15f).coerceIn(0f, 1f)
+                        cursorNormY = (cursorNormY + (dy / trackpad.height) * 1.15f).coerceIn(0f, 1f)
+                        glassesPresentation?.updateCursor(cursorNormX, cursorNormY)
+                    }
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!isDragging) {
+                        val clicked = glassesPresentation?.triggerClick(cursorNormX, cursorNormY) ?: false
+                        if (!clicked) {
+                            statusLabel.text = "Apunta sobre una tarjeta y toca de nuevo"
+                        }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        // Controles multimedia
+        val mediaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 20 }
+            layoutParams = lp
+        }
+
+        mediaRow.addView(createControlButton("⏮") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) })
+        mediaRow.addView(createControlButton("⏯") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) })
+        mediaRow.addView(createControlButton("⏭") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) })
+        mediaRow.addView(createControlButton("VOL −") { adjustVolume(AudioManager.ADJUST_LOWER) })
+        mediaRow.addView(createControlButton("VOL +") { adjustVolume(AudioManager.ADJUST_RAISE) })
+
+        // Fila inferior: Recentrar + Modo OLED oscuro
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
 
         val recenterBtn = Button(this).apply {
             text = "RECENTRAR LÁSER"
             setTextColor(Color.WHITE)
-            textSize = 15f
-            setPadding(64, 36, 64, 36)
+            textSize = 13f
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#1D4ED8"))
-                cornerRadius = 50f
+                cornerRadius = 32f
                 setStroke(2, Color.parseColor("#60A5FA"))
             }
+            layoutParams = LinearLayout.LayoutParams(0, 124, 1f).apply { rightMargin = 12 }
             setOnClickListener { recenterPointer() }
         }
 
-        phoneLayout.addView(title)
-        phoneLayout.addView(statusLabel)
-        phoneLayout.addView(recenterBtn)
-
-        phoneLayout.setOnTouchListener { _, event ->
-            if (event.action == MotionEvent.ACTION_UP) {
-                val clicked = glassesPresentation?.triggerClick(cursorNormX, cursorNormY) ?: false
-                if (!clicked) {
-                    statusLabel.text = "Apunta sobre una tarjeta e intenta de nuevo"
-                }
-                true
-            } else {
-                true
+        val oledBtn = Button(this).apply {
+            text = "MODO OLED"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            textSize = 13f
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1E293B"))
+                cornerRadius = 32f
+                setStroke(2, Color.parseColor("#475569"))
             }
+            layoutParams = LinearLayout.LayoutParams(0, 124, 1f).apply { leftMargin = 12 }
+            setOnClickListener { toggleOledMode() }
         }
 
-        setContentView(phoneLayout)
+        actionRow.addView(recenterBtn)
+        actionRow.addView(oledBtn)
+
+        mainColumn.addView(title)
+        mainColumn.addView(statusLabel)
+        mainColumn.addView(trackpad)
+        mainColumn.addView(mediaRow)
+        mainColumn.addView(actionRow)
+
+        rootPhone.addView(
+            mainColumn,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        // Capa negra para ahorro OLED (mantiene el tacto para salir con doble toque)
+        dimOverlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            val exitHint = TextView(this@MainActivity).apply {
+                text = "Modo OLED activo\nToca 2 veces para volver"
+                setTextColor(Color.parseColor("#22FFFFFF"))
+                textSize = 13f
+                gravity = Gravity.CENTER
+            }
+            addView(
+                exitHint,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+            )
+            var lastTapTime = 0L
+            setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_UP) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastTapTime < 350L) {
+                        toggleOledMode()
+                    } else {
+                        glassesPresentation?.triggerClick(cursorNormX, cursorNormY)
+                    }
+                    lastTapTime = now
+                    true
+                } else {
+                    true
+                }
+            }
+        }
+        rootPhone.addView(
+            dimOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        setContentView(rootPhone)
         setupDisplayListener()
         checkForGlassesDisplay()
+    }
+
+    private fun createControlButton(label: String, action: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            setPadding(0, 0, 0, 0)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1A233A"))
+                cornerRadius = 24f
+                setStroke(1, Color.parseColor("#33FFFFFF"))
+            }
+            layoutParams = LinearLayout.LayoutParams(0, 108, 1f).apply {
+                setMargins(6, 0, 6, 0)
+            }
+            setOnClickListener { action() }
+        }
+    }
+
+    private fun toggleOledMode() {
+        isOledDimmed = !isOledDimmed
+        dimOverlay.visibility = if (isOledDimmed) View.VISIBLE else View.GONE
+    }
+
+    private fun sendMediaKey(keyCode: Int) {
+        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
+    private fun adjustVolume(direction: Int) {
+        audioManager.adjustStreamVolume(
+            AudioManager.STREAM_MUSIC,
+            direction,
+            AudioManager.FLAG_SHOW_UI
+        )
     }
 
     private fun setupDisplayListener() {
@@ -140,43 +343,66 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         if (externalDisplay != null && glassesPresentation == null) {
             vitureDisplayId = externalDisplay.displayId
-            glassesPresentation = GlassesHubPresentation(this, externalDisplay) { label, packageName ->
+            glassesPresentation = GlassesHubPresentation(this, externalDisplay) { label, packages ->
                 statusLabel.text = "Abriendo $label..."
-                launchAppOnGlasses(packageName)
+                launchAppSmart(label, packages)
             }.also { it.show() }
-            statusLabel.text = "Lentes conectados ✓\nApunta con tu Fold7 y toca para abrir."
+            statusLabel.text = "Lentes conectados ✓ (Display ID: $vitureDisplayId)"
         }
     }
 
     private fun recenterPointer() {
         baselineYaw = currentYaw
         baselinePitch = currentPitch
+        cursorNormX = 0.5f
+        cursorNormY = 0.5f
         isCalibrated = true
+        glassesPresentation?.updateCursor(cursorNormX, cursorNormY)
         Toast.makeText(this, "Láser centrado", Toast.LENGTH_SHORT).show()
     }
 
-    private fun launchAppOnGlasses(packageName: String) {
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+    private fun launchAppSmart(label: String, candidatePackages: List<String>) {
+        var launchIntent: Intent? = null
+        var matchedPkg: String? = null
+
+        for (pkg in candidatePackages) {
+            val intent = packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                launchIntent = intent
+                matchedPkg = pkg
+                break
+            }
+        }
+
         if (launchIntent == null) {
-            Toast.makeText(this, "No instalada: $packageName", Toast.LENGTH_SHORT).show()
-            statusLabel.text = "No se encontró la app instalada ($packageName)"
+            Toast.makeText(this, "$label no está instalada", Toast.LENGTH_LONG).show()
+            statusLabel.text = "No se encontró $label instalada en el teléfono"
             return
         }
 
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
 
-        try {
-            if (vitureDisplayId != Display.INVALID_DISPLAY) {
+        // Intentar primero en la pantalla de los lentes
+        if (vitureDisplayId != Display.INVALID_DISPLAY) {
+            try {
                 val options = ActivityOptions.makeBasic()
                     .setLaunchDisplayId(vitureDisplayId)
                     .toBundle()
                 startActivity(launchIntent, options)
-            } else {
-                startActivity(launchIntent)
+                statusLabel.text = "$label abierta ($matchedPkg)"
+                return
+            } catch (e: Exception) {
+                statusLabel.text = "Respaldo: abriendo $label en pantalla principal..."
             }
-        } catch (e: Exception) {
-            Toast.makeText(this, "Abriendo en pantalla principal...", Toast.LENGTH_SHORT).show()
+        }
+
+        // Respaldo: abrir directamente si el sistema restringe setLaunchDisplayId
+        try {
             startActivity(launchIntent)
+            statusLabel.text = "$label abierta en pantalla principal"
+        } catch (e: Exception) {
+            Toast.makeText(this, "Error al abrir $label: ${e.message}", Toast.LENGTH_LONG).show()
+            statusLabel.text = "Error: ${e.message}"
         }
     }
 
@@ -207,14 +433,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isCalibrated = true
         }
 
-        val deltaYaw = normalizeAngle(currentYaw - baselineYaw)
-        val deltaPitch = normalizeAngle(currentPitch - baselinePitch)
+        if (!isDragging) {
+            val deltaYaw = normalizeAngle(currentYaw - baselineYaw)
+            val deltaPitch = normalizeAngle(currentPitch - baselinePitch)
 
-        // Dirección derecha-izquierda corregida (sin signo negativo)
-        cursorNormX = (0.5f + (deltaYaw * sensitivityX)).coerceIn(0f, 1f)
-        cursorNormY = (0.5f + (deltaPitch * sensitivityY)).coerceIn(0f, 1f)
+            cursorNormX = (0.5f + (deltaYaw * sensitivityX)).coerceIn(0f, 1f)
+            cursorNormY = (0.5f + (deltaPitch * sensitivityY)).coerceIn(0f, 1f)
 
-        glassesPresentation?.updateCursor(cursorNormX, cursorNormY)
+            glassesPresentation?.updateCursor(cursorNormX, cursorNormY)
+        }
     }
 
     private fun normalizeAngle(angle: Float): Float {
@@ -230,18 +457,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 class GlassesHubPresentation(
     context: Context,
     display: Display,
-    private val onAppSelected: (String, String) -> Unit
+    private val onAppSelected: (String, List<String>) -> Unit
 ) : Presentation(context, display) {
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var cursorHalo: View
     private lateinit var cursorDot: View
 
+    private data class AppItem(
+        val label: String,
+        val packages: List<String>,
+        val accentHex: String
+    )
+
     private data class AppCard(
         val view: LinearLayout,
-        val label: String,
-        val pkg: String,
-        val accentColor: Int,
+        val item: AppItem,
         val normalBg: GradientDrawable,
         val hoverBg: GradientDrawable
     )
@@ -272,43 +503,51 @@ class GlassesHubPresentation(
 
         val header = TextView(context).apply {
             text = "SPACE HUB"
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
+            setTextColor(Color.parseColor("#F1F5F9"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
             letterSpacing = 0.25f
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 12)
+            setPadding(0, 0, 0, 8)
         }
 
         val subheader = TextView(context).apply {
             text = "Apunta con tu Fold7 y toca para reproducir"
             setTextColor(Color.parseColor("#64748B"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 64)
+            setPadding(0, 0, 0, 44)
         }
 
-        val row = LinearLayout(context).apply {
+        val allApps = listOf(
+            AppItem("Netflix", listOf("com.netflix.mediaclient"), "#E50914"),
+            AppItem("Disney+", listOf("com.disney.disneyplus"), "#113CCF"),
+            AppItem("Apple TV", listOf("com.apple.atve.androidtv.appletv", "com.apple.tv"), "#CBD5E1"),
+            AppItem("Max (HBO)", listOf("com.wbd.stream", "com.hbo.hbonow"), "#7C3AED"),
+            AppItem("Prime Video", listOf("com.amazon.avod.thirdpartyclient"), "#00A8E1"),
+            AppItem("YouTube", listOf("com.google.android.youtube"), "#FF0000"),
+            AppItem("Chrome", listOf("com.android.chrome"), "#34D399"),
+            AppItem("Firefox", listOf("org.mozilla.firefox"), "#FF7139")
+        )
+
+        val row1 = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val row2 = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
 
-        val apps = listOf(
-            Triple("Netflix", "com.netflix.mediaclient", "#E50914"),
-            Triple("Disney+", "com.disney.disneyplus", "#113CCF"),
-            Triple("Apple TV", "com.apple.atve.androidtv.appletv", "#94A3B8"),
-            Triple("Chrome", "com.android.chrome", "#34D399")
-        )
-
-        apps.forEach { (label, pkg, hexAccent) ->
-            val accent = Color.parseColor(hexAccent)
+        allApps.forEachIndexed { index, item ->
+            val accent = Color.parseColor(item.accentHex)
             val normalBg = GradientDrawable().apply {
                 setColor(Color.parseColor("#CC141B2D"))
-                cornerRadius = 38f
+                cornerRadius = 32f
                 setStroke(2, Color.parseColor("#33FFFFFF"))
             }
             val hoverBg = GradientDrawable().apply {
                 setColor(Color.parseColor("#EE1E293B"))
-                cornerRadius = 38f
+                cornerRadius = 32f
                 setStroke(5, accent)
             }
 
@@ -316,11 +555,11 @@ class GlassesHubPresentation(
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 background = normalBg
-                val lp = LinearLayout.LayoutParams(280, 320).apply {
-                    setMargins(28, 28, 28, 28)
+                val lp = LinearLayout.LayoutParams(240, 220).apply {
+                    setMargins(20, 18, 20, 18)
                 }
                 layoutParams = lp
-                setPadding(24, 24, 24, 24)
+                setPadding(16, 16, 16, 16)
             }
 
             val dot = View(context).apply {
@@ -328,15 +567,15 @@ class GlassesHubPresentation(
                     shape = GradientDrawable.OVAL
                     setColor(accent)
                 }
-                layoutParams = LinearLayout.LayoutParams(28, 28).apply {
-                    bottomMargin = 28
+                layoutParams = LinearLayout.LayoutParams(24, 24).apply {
+                    bottomMargin = 20
                 }
             }
 
             val nameView = TextView(context).apply {
-                text = label
+                text = item.label
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
                 gravity = Gravity.CENTER
                 paint.isFakeBoldText = true
             }
@@ -344,13 +583,14 @@ class GlassesHubPresentation(
             card.addView(dot)
             card.addView(nameView)
 
-            appCards.add(AppCard(card, label, pkg, accent, normalBg, hoverBg))
-            row.addView(card)
+            appCards.add(AppCard(card, item, normalBg, hoverBg))
+            if (index < 4) row1.addView(card) else row2.addView(card)
         }
 
         contentContainer.addView(header)
         contentContainer.addView(subheader)
-        contentContainer.addView(row)
+        contentContainer.addView(row1)
+        contentContainer.addView(row2)
 
         rootFrame.addView(
             contentContainer,
@@ -360,7 +600,6 @@ class GlassesHubPresentation(
             )
         )
 
-        // Halo del láser (efecto glow circular)
         cursorHalo = View(context).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -369,9 +608,8 @@ class GlassesHubPresentation(
             }
             elevation = 20f
         }
-        rootFrame.addView(cursorHalo, FrameLayout.LayoutParams(56, 56))
+        rootFrame.addView(cursorHalo, FrameLayout.LayoutParams(54, 54))
 
-        // Núcleo brillante del láser
         cursorDot = View(context).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -379,7 +617,7 @@ class GlassesHubPresentation(
             }
             elevation = 22f
         }
-        rootFrame.addView(cursorDot, FrameLayout.LayoutParams(16, 16))
+        rootFrame.addView(cursorDot, FrameLayout.LayoutParams(14, 14))
 
         setContentView(rootFrame)
     }
@@ -389,10 +627,10 @@ class GlassesHubPresentation(
         val px = normX * rootFrame.width
         val py = normY * rootFrame.height
 
-        cursorHalo.x = px - 28f
-        cursorHalo.y = py - 28f
-        cursorDot.x = px - 8f
-        cursorDot.y = py - 8f
+        cursorHalo.x = px - 27f
+        cursorHalo.y = py - 27f
+        cursorDot.x = px - 7f
+        cursorDot.y = py - 7f
 
         val found = findCardAt(px.roundToInt(), py.roundToInt())
         if (found != hoveredCard) {
@@ -431,7 +669,7 @@ class GlassesHubPresentation(
 
         val card = findCardAt(tapX, tapY)
         if (card != null) {
-            onAppSelected(card.label, card.pkg)
+            onAppSelected(card.item.label, card.item.packages)
             return true
         }
         return false
